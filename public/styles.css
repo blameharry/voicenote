@@ -123,3 +123,4 @@ h2 { margin: 0; font-size: clamp(48px, 7vw, 82px); line-height: .9; letter-spaci
 #micStatus { min-height: 2.5em; }
 #micStatus.mic-warning { color: var(--red); font-weight: bold; }
 #checkMicButton { margin-top: 8px; }
+.retry { margin-top: 10px; }

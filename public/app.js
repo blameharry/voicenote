@@ -35,7 +35,7 @@ function updateTranscriptActions() {
   const visible = elements.chunks.querySelector(`.chunk[data-source="${tab}"]`);
   elements.empty.hidden = Boolean(visible);
   elements.copy.disabled = ![...transcripts.values()].some((entry) => sourceOf(entry.noteId) === tab);
-  elements.clear.disabled = transcripts.size === 0;
+  elements.clear.disabled = !elements.chunks.querySelector(".chunk");
 }
 
 const formatTime = (milliseconds) => {
@@ -166,8 +166,14 @@ function settleChunk(noteId, index, text, error, restored = false, audio = null)
     status.textContent = 'Failed';
     status.classList.add('failed');
     article.querySelector('.chunk-text').textContent = error;
+    if (audio && !article.querySelector('.retry')) { // server kept the audio: offer a retry
+      const retry = Object.assign(document.createElement('button'), { className: 'secondary retry', type: 'button', textContent: 'Retry' });
+      retry.addEventListener('click', () => retryChunk(noteId, index, retry));
+      article.querySelector('.chunk-text').after(retry);
+    }
     return;
   }
+  article.querySelector('.retry')?.remove();
   const stored = restored || saveTranscript(noteId, index, text);
   article.dataset.saved = 'true';
   if (stored) status.remove();
@@ -192,7 +198,24 @@ async function upload(noteId, index, blob) {
     if (!response.ok) throw new Error(result.error || 'Transcription failed');
     settleChunk(noteId, index, result.text, null, false, result.audio);
   } catch (error) {
-    settleChunk(noteId, index, null, error.message);
+    settleChunk(noteId, index, null, error.message, false, 'kept');
+  }
+}
+
+async function retryChunk(noteId, index, button) {
+  button.disabled = true;
+  button.textContent = 'Retrying';
+  try {
+    const response = await fetch(`/api/chunks/retry?session=${encodeURIComponent(noteId)}&index=${index}`, { method: 'POST' });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Transcription failed');
+    const status = Object.assign(document.createElement('span'), { className: 'status' });
+    $(`#chunk-${noteId}-${index} .chunk-meta`).append(status);
+    settleChunk(noteId, index, result.text);
+  } catch (error) {
+    $(`#chunk-${noteId}-${index} .chunk-text`).textContent = error.message;
+    button.disabled = false;
+    button.textContent = 'Retry';
   }
 }
 
@@ -202,9 +225,13 @@ async function loadNotes() {
     const entries = await (await fetch('/api/notes')).json();
     for (const entry of entries) {
       if (transcripts.has(transcriptKey(entry.noteId, entry.index))) continue;
-      if ($(`#chunk-${entry.noteId}-${entry.index}`)) continue; // upload still in flight here
-      transcripts.set(transcriptKey(entry.noteId, entry.index), entry);
+      if ($(`#chunk-${entry.noteId}-${entry.index}`)) continue; // upload still in flight here, or failure already shown
       addChunk(entry.noteId, entry.index, true);
+      if (entry.text === null) { // transcription failed earlier; audio is on the server
+        settleChunk(entry.noteId, entry.index, null, 'Transcription failed. The audio is saved, so you can retry.', true, entry.audio);
+        continue;
+      }
+      transcripts.set(transcriptKey(entry.noteId, entry.index), entry);
       settleChunk(entry.noteId, entry.index, entry.text, null, true, entry.audio);
     }
   } catch (error) {
@@ -336,9 +363,13 @@ elements.copy.addEventListener('click', async () => {
 elements.clear.addEventListener('click', async () => {
   if (!confirm('Clear every saved transcript? They get archived to data-cleared-* on the server.')) return;
   const response = await fetch('/api/notes/clear', { method: 'POST' });
-  if (!response.ok) { elements.hint.textContent = 'Clear failed'; return; }
+  if (!response.ok) {
+    elements.hint.textContent = `Clear failed: ${(await response.json().catch(() => ({}))).error || response.status}`;
+    return;
+  }
   transcripts.clear();
-  elements.chunks.querySelectorAll('.chunk[data-saved="true"]').forEach((chunk) => chunk.remove());
+  // Failed chunks were archived too, so they go with the saved ones; only in-flight uploads stay
+  elements.chunks.querySelectorAll('.chunk:not(:has(.status.working))').forEach((chunk) => chunk.remove());
   relabelChunks();
   updateTranscriptActions();
 });

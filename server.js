@@ -79,6 +79,22 @@ async function transcribe(buffer, mimeType, filename) {
   return result.text.trim();
 }
 
+// Uploads (and retries) currently talking to Groq; /api/notes/clear waits for zero so it never moves a dir mid-write
+let inFlight = 0;
+
+async function transcribeAndSave(sessionDir, audioFile, buffer, mimeType) {
+  inFlight += 1;
+  try {
+    const text = await transcribe(buffer, mimeType, audioFile);
+    const base = audioFile.slice(0, audioFile.indexOf('.'));
+    fs.writeFileSync(path.join(sessionDir, `${base}.txt`), `${text}\n`);
+    fs.unlinkSync(path.join(sessionDir, audioFile)); // transcript saved, audio no longer needed (kept only on failure)
+    return text;
+  } finally {
+    inFlight -= 1;
+  }
+}
+
 async function handleChunk(req, res, url) {
   const sessionId = safeId(url.searchParams.get('session'));
   const index = Number(url.searchParams.get('index'));
@@ -92,28 +108,42 @@ async function handleChunk(req, res, url) {
 
   const buffer = await readBody(req);
   const sessionDir = path.join(DATA_DIR, sessionId);
-  const base = `chunk-${String(index).padStart(3, '0')}`;
-  const filename = `${base}.${extension}`;
+  const filename = `chunk-${String(index).padStart(3, '0')}.${extension}`;
   fs.mkdirSync(sessionDir, { recursive: true });
   fs.writeFileSync(path.join(sessionDir, filename), buffer);
-
-  const text = await transcribe(buffer, mimeType, filename);
-  fs.writeFileSync(path.join(sessionDir, `${base}.txt`), `${text}\n`);
-  fs.unlinkSync(path.join(sessionDir, filename)); // transcript saved, audio no longer needed (kept only on failure)
+  const text = await transcribeAndSave(sessionDir, filename, buffer, mimeType);
   return json(res, 201, { index, text, audio: null });
 }
 
-// Every note on disk, oldest first: [{ noteId, index, text, audio }]. Shared by every browser and VoiceNote.app.
+// POST /api/chunks/retry?session=<id>&index=<n>: re-sends audio kept from a failed transcription
+async function retryChunk(res, url) {
+  const sessionId = safeId(url.searchParams.get('session'));
+  const index = Number(url.searchParams.get('index'));
+  if (!sessionId || !Number.isInteger(index) || index < 1) {
+    return json(res, 400, { error: 'Invalid session or chunk index' });
+  }
+  const sessionDir = path.join(DATA_DIR, sessionId);
+  const prefix = `chunk-${String(index).padStart(3, '0')}.`;
+  const audio = fs.existsSync(sessionDir) && fs.readdirSync(sessionDir).find((f) => AUDIO_FILE.test(f) && f.startsWith(prefix));
+  if (!audio) return json(res, 404, { error: 'No saved audio for this chunk' });
+  const text = await transcribeAndSave(sessionDir, audio, fs.readFileSync(path.join(sessionDir, audio)), AUDIO_TYPES.get(path.extname(audio)));
+  return json(res, 200, { index, text, audio: null });
+}
+
+// Every chunk on disk, oldest first: [{ noteId, index, text, audio }]. Shared by every browser and VoiceNote.app.
+// text null = transcription failed and the audio is waiting for a retry.
 // noteId prefix says where it came from: note-* = web app, hotkey-* = VoiceNote.app (Option+Command+R).
 function listNotes(dir = DATA_DIR) {
   const out = [];
   for (const noteId of fs.readdirSync(dir).filter((n) => safeId(n) && fs.statSync(path.join(dir, n)).isDirectory()).sort()) {
     const files = fs.readdirSync(path.join(dir, noteId)).sort();
-    for (const file of files) {
-      const m = /^(chunk-(\d+))\.txt$/.exec(file);
-      if (!m) continue;
-      const audio = files.find((f) => AUDIO_FILE.test(f) && f.startsWith(`${m[1]}.`)) || null;
-      out.push({ noteId, index: Number(m[2]), text: fs.readFileSync(path.join(dir, noteId, file), 'utf8').trim(), audio });
+    const indexes = new Set(files.map((f) => /^chunk-(\d+)\.(txt|webm|ogg|m4a|mp3|wav)$/.exec(f)?.[1]).filter(Boolean));
+    for (const n of [...indexes].sort()) {
+      const base = `chunk-${n}`;
+      const audio = files.find((f) => AUDIO_FILE.test(f) && f.startsWith(`${base}.`)) || null;
+      const hasText = files.includes(`${base}.txt`);
+      const text = hasText ? fs.readFileSync(path.join(dir, noteId, `${base}.txt`), 'utf8').trim() : null;
+      out.push({ noteId, index: Number(n), text, audio });
     }
   }
   return out;
@@ -142,15 +172,29 @@ function serveStatic(req, res, url) {
   fs.createReadStream(target).pipe(res);
 }
 
+// Only answer requests addressed to this machine by name (blocks DNS rebinding), and only accept
+// browser POSTs from our own pages (blocks other sites from clearing or uploading). VoiceNote.app sends no Origin.
+const ALLOWED_HOSTS = new Set(['localhost', '127.0.0.1', 'voice-inbox.localhost']);
+const hostnameOf = (value) => { try { return new URL(value).hostname; } catch { return null; } };
+
+function trusted(req) {
+  if (!ALLOWED_HOSTS.has(hostnameOf(`http://${req.headers.host || ''}`))) return false;
+  if (req.method !== 'GET' && req.headers.origin !== undefined) return ALLOWED_HOSTS.has(hostnameOf(req.headers.origin));
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (!trusted(req)) return json(res, 403, { error: 'Forbidden' });
+  const url = new URL(req.url, `http://${req.headers.host}`);
   try {
     if (req.method === 'POST' && url.pathname === '/api/chunks') {
       return await handleChunk(req, res, url);
     }
+    if (req.method === 'POST' && url.pathname === '/api/chunks/retry') return await retryChunk(res, url);
     if (req.method === 'GET' && url.pathname === '/api/notes') return json(res, 200, listNotes());
     // POST, not DELETE: the :80 proxy only forwards GET/POST. Archives, never deletes: data -> data-cleared-<ms>
     if (req.method === 'POST' && url.pathname === '/api/notes/clear') {
+      if (inFlight) return json(res, 409, { error: 'A transcription is still running. Try again once it finishes.' });
       fs.renameSync(DATA_DIR, `${DATA_DIR}-cleared-${Date.now()}`);
       fs.mkdirSync(DATA_DIR, { recursive: true });
       return json(res, 200, { ok: true });
@@ -168,4 +212,4 @@ if (require.main === module) {
   server.listen(PORT, () => console.log(`VoiceNote → http://localhost:${PORT}`));
 }
 
-module.exports = { safeId, groqApiKey, listNotes, server };
+module.exports = { safeId, groqApiKey, listNotes, trusted, server };

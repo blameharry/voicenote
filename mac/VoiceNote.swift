@@ -43,7 +43,7 @@ struct VoiceNoteApp: App {
             Text("Hold ⌥⌘R to record")
             if let s = rec.status { Text(s) }
             Divider()
-            Button("Open Voice Inbox") { NSWorkspace.shared.open(URL(string: "http://voice-inbox.localhost/")!) }
+            Button("Open Voice Inbox") { NSWorkspace.shared.open(URL(string: "http://localhost:\(Server.port)/")!) }
             Button("Open Data Folder") { NSWorkspace.shared.open(Server.dataDir) }
             Button("Quit") { Server.stop(); NSApp.terminate(nil) }.keyboardShortcut("q")
         }
