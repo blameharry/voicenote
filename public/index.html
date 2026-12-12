@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <title>VoiceNote</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main>
+
+    <section class="recorder" aria-label="Voice recorder">
+      <div class="recorder-top">
+        <div class="state"><span class="pulse"></span><span id="stateLabel"></span></div>
+        <span id="chunkLabel"></span>
+      </div>
+      <div class="readout">
+        <div class="clock" id="timer">00:00</div>
+        <div class="mic-monitor">
+          <p id="micDevice">Microphone level</p>
+          <meter id="micLevel" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
+          <p id="micStatus" role="status"></p>
+          <button class="secondary" id="checkMicButton">Check microphone</button>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="primary" id="startButton"><span class="record-dot"></span>Start recording</button>
+        <button class="secondary" id="pauseButton" disabled>Pause</button>
+        <button class="secondary next" id="nextButton" disabled>Next chunk <span>↗</span></button>
+        <button class="finish" id="finishButton" disabled>Finish note</button>
+      </div>
+      <p class="hint" id="hint"></p>
+    </section>
+
+    <section class="output">
+      <div class="output-heading">
+        <div class="tabs" role="tablist" aria-label="Recording source">
+          <button class="tab" role="tab" data-tab="web" aria-selected="true">Web</button>
+          <button class="tab" role="tab" data-tab="hotkey" aria-selected="false">Hotkey <kbd>⌥⌘R</kbd></button>
+        </div>
+        <div class="output-actions">
+          <button class="copy" id="copyButton" disabled>Copy all</button>
+          <button class="clear" id="clearButton" disabled>Clear saved</button>
+        </div>
+      </div>
+      <div id="empty" class="empty">Your words will collect here, one chunk at a time.</div>
+      <div id="chunks" class="chunks" data-tab="web" aria-live="polite"></div>
+    </section>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

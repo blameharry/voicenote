@@ -1,0 +1,4 @@
+data/
+data-cleared-*/
+node_modules/
+.DS_Store
