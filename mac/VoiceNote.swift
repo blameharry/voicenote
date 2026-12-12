@@ -61,6 +61,8 @@ enum Server {
         .appendingPathComponent("Library/Application Support/VoiceNote/data")
     static var process: Process?
     static var stopping = false
+    /// Our end of the server's stdin. Never written; when this app exits for any reason it closes and the server exits.
+    static var lifeline: Pipe?
 
     static func start() {
         guard let script = Bundle.main.url(forResource: "server", withExtension: "js", subdirectory: "server"),
@@ -69,7 +71,10 @@ enum Server {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: node)
         p.arguments = [script.path]
-        p.environment = ["PORT": "\(port)", "DATA_DIR": dataDir.path, "HOME": NSHomeDirectory()]
+        p.environment = ["PORT": "\(port)", "DATA_DIR": dataDir.path, "HOME": NSHomeDirectory(), "EXIT_WITH_PARENT": "1"]
+        let pipe = Pipe()
+        p.standardInput = pipe
+        lifeline = pipe
         let log = dataDir.deletingLastPathComponent().appendingPathComponent("server.log")
         try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: log.path, contents: nil)

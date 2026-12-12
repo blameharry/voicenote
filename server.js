@@ -210,6 +210,8 @@ const server = http.createServer(async (req, res) => {
 
 if (require.main === module) {
   server.listen(PORT, () => console.log(`VoiceNote → http://localhost:${PORT}`));
+  // VoiceNote.app holds the write end of our stdin; it closes on any app exit (quit, crash, kill -9), so we go too
+  if (process.env.EXIT_WITH_PARENT) process.stdin.on('end', () => process.exit(0)).resume();
 }
 
 module.exports = { safeId, groqApiKey, listNotes, trusted, server };
