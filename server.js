@@ -1,12 +1,15 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 
 const PORT = Number(process.env.PORT || 3898);
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const DATA_DIR = process.env.DATA_DIR || path.join(require('node:os').homedir(), 'Library/Application Support/VoiceNote/data');
+const DATA_DIR = process.env.DATA_DIR || path.join(os.homedir(), 'Library/Application Support/VoiceNote/data');
+const OUTBOX_DIR = path.join(path.dirname(DATA_DIR), 'outbox');
+const OUTBOX_CONFIG = path.join(path.dirname(DATA_DIR), 'outbox.json');
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const AUDIO_EXTENSIONS = new Map([
   ['audio/webm', 'webm'],
@@ -20,20 +23,25 @@ const AUDIO_FILE = /^chunk-\d+\.(webm|ogg|m4a|mp3|wav)$/;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-let cachedApiKey;
+const secrets = new Map();
 
-function groqApiKey() {
-  if (cachedApiKey) return cachedApiKey;
-  try {
-    cachedApiKey = execFileSync('/usr/bin/security', [
-      'find-generic-password', '-s', 'groq-api-key', '-w',
-    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    throw new Error('Groq API key not found in macOS Keychain service "groq-api-key"');
+// Any macOS Keychain generic password by service name, e.g. "groq-api-key"
+function keychain(service) {
+  if (!secrets.has(service)) {
+    let value;
+    try {
+      value = execFileSync('/usr/bin/security', ['find-generic-password', '-s', service, '-w'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch {
+      throw new Error(`Keychain item "${service}" not found`);
+    }
+    if (!value) throw new Error(`Keychain item "${service}" is empty`);
+    secrets.set(service, value);
   }
-  if (!cachedApiKey) throw new Error('The "groq-api-key" Keychain item is empty');
-  return cachedApiKey;
+  return secrets.get(service);
 }
+
+const groqApiKey = () => keychain('groq-api-key');
 
 function json(res, status, value) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -89,6 +97,7 @@ async function transcribeAndSave(sessionDir, audioFile, buffer, mimeType) {
     const base = audioFile.slice(0, audioFile.indexOf('.'));
     fs.writeFileSync(path.join(sessionDir, `${base}.txt`), `${text}\n`);
     fs.unlinkSync(path.join(sessionDir, audioFile)); // transcript saved, audio no longer needed (kept only on failure)
+    if (enqueueNote(path.basename(sessionDir))) flushOutbox();
     return text;
   } finally {
     inFlight -= 1;
@@ -111,6 +120,8 @@ async function handleChunk(req, res, url) {
   const filename = `chunk-${String(index).padStart(3, '0')}.${extension}`;
   fs.mkdirSync(sessionDir, { recursive: true });
   fs.writeFileSync(path.join(sessionDir, filename), buffer);
+  // last=1 marks the final chunk: once chunks 1..index all have text, the note goes to the outbox
+  if (url.searchParams.get('last') === '1') fs.writeFileSync(path.join(sessionDir, 'finished'), String(index));
   const text = await transcribeAndSave(sessionDir, filename, buffer, mimeType);
   return json(res, 201, { index, text, audio: null });
 }
@@ -147,6 +158,162 @@ function listNotes(dir = DATA_DIR) {
     }
   }
   return out;
+}
+
+// MARK: outbox. Finished notes are delivered to every destination in outbox.json (HTTP APIs, folders).
+
+const pad = (n) => String(n).padStart(3, '0');
+
+// The finished note as destinations see it, or null if it is not finished or a chunk still lacks text
+function buildNote(noteId, dataDir = DATA_DIR) {
+  const dir = path.join(dataDir, noteId);
+  const marker = path.join(dir, 'finished');
+  if (!fs.existsSync(marker)) return null;
+  const texts = [];
+  for (let i = 1; i <= Number(fs.readFileSync(marker, 'utf8')); i += 1) {
+    const file = path.join(dir, `chunk-${pad(i)}.txt`);
+    if (!fs.existsSync(file)) return null;
+    texts.push(fs.readFileSync(file, 'utf8').trim());
+  }
+  return {
+    id: noteId,
+    source: noteId.startsWith('hotkey-') ? 'hotkey' : 'web',
+    createdAt: new Date(Number(noteId.split('-').pop()) || fs.statSync(dir).birthtimeMs).toISOString(),
+    text: texts.join('\n\n'),
+  };
+}
+
+// Snapshot a finished note into the outbox, exactly once per note. Returns true if it queued something.
+function enqueueNote(noteId, dataDir = DATA_DIR, outboxDir = OUTBOX_DIR) {
+  const note = buildNote(noteId, dataDir);
+  if (!note) return false;
+  try {
+    fs.writeFileSync(path.join(dataDir, noteId, 'queued'), '', { flag: 'wx' });
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  }
+  fs.mkdirSync(outboxDir, { recursive: true });
+  fs.writeFileSync(path.join(outboxDir, `${noteId}.json`), JSON.stringify({ note, sent: [], errors: {} }, null, 2));
+  return true;
+}
+
+const EXAMPLE_CONFIG = {
+  destinations: [],
+  examples: [
+    {
+      type: 'http', name: 'my api', url: 'https://something.example/api/notes/', method: 'POST',
+      headers: { 'api-key': '{{keychain.this-thing-key}}' },
+      body: { notes: '{{voicenote.text}}', madeAt: '{{voicenote.createdAt}}' },
+    },
+    { type: 'folder', path: '~/Notes/Voice' },
+  ],
+};
+
+function loadDestinations(configPath = OUTBOX_CONFIG) {
+  if (!fs.existsSync(configPath)) return [];
+  const { destinations = [] } = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  for (const d of destinations) {
+    if (d.type === 'http' && !/^https?:\/\//.test(d.url || '')) throw new Error(`outbox.json: http destination needs an http(s) url`);
+    if (d.type === 'folder' && !d.path) throw new Error('outbox.json: folder destination needs a path');
+    if (d.type !== 'http' && d.type !== 'folder') throw new Error(`outbox.json: unknown destination type "${d.type}"`);
+  }
+  return destinations;
+}
+
+const destKey = (d) => d.name || d.url || d.path;
+
+// Fills {{keychain.<service>}} and {{voicenote.<field>}} in every string inside value
+function render(value, note, secret = keychain) {
+  if (typeof value === 'string') {
+    return value.replace(/\{\{\s*(keychain|voicenote)\.([\w.-]+)\s*\}\}/g, (_, source, key) => {
+      if (source === 'keychain') return secret(key);
+      if (!Object.hasOwn(note, key)) throw new Error(`Unknown field voicenote.${key} (use ${Object.keys(note).join(', ')})`);
+      return String(note[key]);
+    });
+  }
+  if (Array.isArray(value)) return value.map((v) => render(v, note, secret));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, render(v, note, secret)]));
+  return value;
+}
+
+// One markdown file per note, named by local time. Safe to repeat: an identical file counts as delivered.
+function saveToFolder(folder, note) {
+  const dir = folder.replace(/^~(?=\/|$)/, os.homedir());
+  fs.mkdirSync(dir, { recursive: true });
+  const d = new Date(note.createdAt);
+  const p = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+  const body = `---\nid: ${note.id}\nsource: ${note.source}\ncreatedAt: ${note.createdAt}\n---\n\n${note.text}\n`;
+  for (const name of [`${stamp}.md`, `${stamp}_${note.id}.md`]) { // second name only if two notes share a second
+    const file = path.join(dir, name);
+    try {
+      fs.writeFileSync(file, body, { flag: 'wx' });
+      return;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (fs.readFileSync(file, 'utf8') === body) return;
+    }
+  }
+  throw new Error(`${dir} already has a different ${stamp}_${note.id}.md`);
+}
+
+async function deliver(d, note, secret = keychain) {
+  if (d.type === 'folder') return saveToFolder(d.path, note);
+  const headers = render(d.headers || {}, note, secret);
+  if (!Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
+  const response = await fetch(render(d.url, note, secret), {
+    method: d.method || 'POST',
+    headers,
+    body: JSON.stringify(render(d.body ?? note, note, secret)),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`);
+}
+
+let flushing = false;
+let flushAgain = false;
+
+// Sends every queued note to every destination it has not reached yet; a job file is deleted once all succeed.
+// ponytail: fixed 60 s retry for failures, no backoff; add per-destination backoff if an API rate-limits us
+async function flushOutbox({ outboxDir = OUTBOX_DIR, configPath = OUTBOX_CONFIG, secret = keychain } = {}) {
+  if (flushing) { flushAgain = true; return; }
+  flushing = true;
+  try {
+    const destinations = loadDestinations(configPath);
+    const files = fs.existsSync(outboxDir) ? fs.readdirSync(outboxDir).filter((f) => f.endsWith('.json')).sort() : [];
+    for (const file of files) {
+      const jobPath = path.join(outboxDir, file);
+      const job = JSON.parse(fs.readFileSync(jobPath, 'utf8'));
+      job.errors = {};
+      for (const d of destinations.filter((x) => !job.sent.includes(destKey(x)))) {
+        try {
+          await deliver(d, job.note, secret);
+          job.sent.push(destKey(d));
+        } catch (error) {
+          job.errors[destKey(d)] = error.message;
+        }
+      }
+      if (Object.keys(job.errors).length) fs.writeFileSync(jobPath, JSON.stringify(job, null, 2));
+      else fs.unlinkSync(jobPath);
+    }
+  } catch (error) {
+    console.error(`outbox: ${error.message}`);
+  } finally {
+    flushing = false;
+    if (flushAgain) { flushAgain = false; flushOutbox({ outboxDir, configPath, secret }); }
+  }
+}
+
+// GET /api/outbox: notes still waiting, with the last error per destination
+function outboxStatus() {
+  const files = fs.existsSync(OUTBOX_DIR) ? fs.readdirSync(OUTBOX_DIR).filter((f) => f.endsWith('.json')) : [];
+  let configError = null;
+  try { loadDestinations(); } catch (error) { configError = error.message; }
+  return {
+    configError,
+    pending: files.map((f) => JSON.parse(fs.readFileSync(path.join(OUTBOX_DIR, f), 'utf8'))).map(({ note, sent, errors }) => ({ id: note.id, sent, errors })),
+  };
 }
 
 // GET /audio/<noteId>/chunk-001.m4a
@@ -192,6 +359,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/chunks/retry') return await retryChunk(res, url);
     if (req.method === 'GET' && url.pathname === '/api/notes') return json(res, 200, listNotes());
+    if (req.method === 'GET' && url.pathname === '/api/outbox') return json(res, 200, outboxStatus());
     // POST, not DELETE: the :80 proxy only forwards GET/POST. Archives, never deletes: data -> data-cleared-<ms>
     if (req.method === 'POST' && url.pathname === '/api/notes/clear') {
       if (inFlight) return json(res, 409, { error: 'A transcription is still running. Try again once it finishes.' });
@@ -210,8 +378,11 @@ const server = http.createServer(async (req, res) => {
 
 if (require.main === module) {
   server.listen(PORT, () => console.log(`VoiceNote → http://localhost:${PORT}`));
+  if (!fs.existsSync(OUTBOX_CONFIG)) fs.writeFileSync(OUTBOX_CONFIG, `${JSON.stringify(EXAMPLE_CONFIG, null, 2)}\n`);
+  flushOutbox();
+  setInterval(flushOutbox, 60_000);
   // VoiceNote.app holds the write end of our stdin; it closes on any app exit (quit, crash, kill -9), so we go too
   if (process.env.EXIT_WITH_PARENT) process.stdin.on('end', () => process.exit(0)).resume();
 }
 
-module.exports = { safeId, groqApiKey, listNotes, trusted, server };
+module.exports = { safeId, groqApiKey, listNotes, trusted, server, buildNote, enqueueNote, render, flushOutbox };

@@ -23,6 +23,30 @@ Open the inbox at http://localhost:3898 or from the menu bar icon.
 
 Optional: `./scripts/enable-portless-url.sh` installs a root launchd proxy so http://voice-inbox.localhost works without the port.
 
+## Outbox
+
+Every finished note (a hotkey recording, or a web note after Finish) is also delivered to each destination in `~/Library/Application Support/VoiceNote/outbox.json` (menu bar: Edit Outbox Config). Transcript only, no audio.
+
+```json
+{
+  "destinations": [
+    {
+      "type": "http",
+      "url": "https://something.example/api/notes/",
+      "headers": { "api-key": "{{keychain.this-thing-key}}" },
+      "body": { "notes": "{{voicenote.text}}", "madeAt": "{{voicenote.createdAt}}" }
+    },
+    { "type": "folder", "path": "~/Notes/Voice" }
+  ]
+}
+```
+
+- `{{keychain.<service>}}` reads a Keychain item: `security add-generic-password -s this-thing-key -a "$USER" -w '...'`
+- `{{voicenote.<field>}}`: `id`, `text`, `source` (hotkey or web), `createdAt` (ISO time)
+- HTTP: `method` defaults to POST, the body is sent as JSON (defaults to the whole note), any 2xx counts as delivered.
+- Folder: one `YYYY-MM-DD_HH-mm-ss.md` per note with a small front matter block.
+- Failed sends stay in `outbox/` and retry every minute. `GET /api/outbox` shows what is waiting and why.
+
 ## Develop
 
 ```sh

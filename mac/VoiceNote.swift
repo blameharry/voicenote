@@ -45,6 +45,11 @@ struct VoiceNoteApp: App {
             Divider()
             Button("Open Voice Inbox") { NSWorkspace.shared.open(URL(string: "http://localhost:\(Server.port)/")!) }
             Button("Open Data Folder") { NSWorkspace.shared.open(Server.dataDir) }
+            Button("Edit Outbox Config") { // created by the server on first start
+                NSWorkspace.shared.open([Server.dataDir.deletingLastPathComponent().appendingPathComponent("outbox.json")],
+                                        withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                        configuration: NSWorkspace.OpenConfiguration())
+            }
             Button("Quit") { Server.stop(); NSApp.terminate(nil) }.keyboardShortcut("q")
         }
     }
@@ -251,7 +256,7 @@ final class Recorder: ObservableObject {
         status = "Transcribing..."
         do {
             let note = "hotkey-\(Int(Date().timeIntervalSince1970 * 1000))"
-            var req = URLRequest(url: URL(string: "http://127.0.0.1:\(Server.port)/api/chunks?session=\(note)&index=1")!)
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:\(Server.port)/api/chunks?session=\(note)&index=1&last=1")!)
             req.httpMethod = "POST"
             req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
             req.timeoutInterval = 300

@@ -187,11 +187,11 @@ function settleChunk(noteId, index, text, error, restored = false, audio = null)
   updateTranscriptActions();
 }
 
-async function upload(noteId, index, blob) {
+async function upload(noteId, index, blob, last = false) {
   addChunk(noteId, index);
   try {
     const type = blob.type.split(';')[0];
-    const response = await fetch(`/api/chunks?session=${encodeURIComponent(noteId)}&index=${index}`, {
+    const response = await fetch(`/api/chunks?session=${encodeURIComponent(noteId)}&index=${index}${last ? '&last=1' : ''}`, {
       method: 'POST', headers: { 'Content-Type': type }, body: blob,
     });
     const result = await response.json();
@@ -347,7 +347,7 @@ elements.finish.addEventListener('click', async () => {
   elements.hint.textContent = 'You can start another note whenever you’re ready.';
   elements.recorder.classList.remove('paused');
   elements.pause.textContent = 'Pause';
-  upload(sessionId, completedIndex, blob);
+  upload(sessionId, completedIndex, blob, true); // last chunk: the server sends the whole note to the outbox
 });
 
 elements.copy.addEventListener('click', async () => {
