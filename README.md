@@ -2,6 +2,8 @@
 
 Talk for as long as you want and get the text back. A macOS menu bar app plus a small local web app, transcribed by Groq Whisper (`whisper-large-v3-turbo`).
 
+![VoiceNote demo: press ⌥⌘R to record, press again to transcribe to your clipboard](docs/demo.gif)
+
 - **Hotkey:** hold ⌥⌘R anywhere, release, and the transcript lands on your clipboard.
 - **Voice inbox (web):** long recordings split into chunks with "Next chunk", pause and resume, and a mic level check. Every transcript, from the web or the hotkey, shows up in one list you can copy from.
 
