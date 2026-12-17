@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VoiceNote: hold ⌥⌘R, talk, let go</title>
+<meta name="description" content="A macOS menu bar app. Hold ⌥⌘R, talk, let go: the text is on your clipboard. Runs on your Mac, transcribed by Groq Whisper." />
+<meta name="theme-color" content="#1c1b17" />
+<meta property="og:title" content="VoiceNote" />
+<meta property="og:description" content="Hold ⌥⌘R, talk, let go. The text is on your clipboard." />
+<meta property="og:image" content="https://blameharry.github.io/voicenote/demo.gif" />
+<link rel="icon" type="image/png" href="https://blameharry.github.io/favicon.png" />
+<style>
+  :root { --orange: #e4532b; --ink: #1c1b17; --cream: #faf8f2; --rule: #dad5c8; --muted: #6b665c; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 16px/1.55 Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    color: var(--ink); background: var(--cream);
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 820px; margin: 0 auto; padding: 48px 24px 40px; }
+  .hero { text-align: center; }
+  .badge {
+    display: inline-grid; place-items: center; width: 72px; height: 72px; border-radius: 18px;
+    background: var(--orange); font-size: 36px; border: 2px solid var(--ink); box-shadow: 4px 4px 0 var(--ink);
+  }
+  h1 { font-size: 52px; letter-spacing: -0.03em; margin: 18px 0 6px; line-height: 1.05; }
+  h1 span { color: var(--orange); }
+  .tag { color: var(--muted); margin: 0 auto; font-size: 20px; max-width: 34ch; }
+  kbd {
+    font: 600 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink);
+    background: #fff; border: 2px solid var(--ink); border-bottom-width: 4px; border-radius: 8px; padding: 1px 7px;
+  }
+  .demo {
+    margin: 36px 0 0; border: 2px solid var(--ink); border-radius: 16px; overflow: hidden;
+    box-shadow: 6px 6px 0 var(--ink); background: #1b1690;
+  }
+  .demo img { display: block; width: 100%; height: auto; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 56px 0 14px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .card {
+    background: #fff; border: 2px solid var(--ink); border-radius: 16px; padding: 18px 20px;
+    box-shadow: 4px 4px 0 var(--ink);
+  }
+  .card .icon {
+    width: 44px; height: 44px; border-radius: 10px; background: var(--orange);
+    display: grid; place-items: center; font-size: 22px; margin-bottom: 10px;
+  }
+  .card b { font-size: 18px; display: block; }
+  .card p { margin: 4px 0 0; color: var(--muted); font-size: 15px; }
+  .local { margin: 20px 0 0; color: var(--muted); font-size: 15px; text-align: center; }
+  .setup p { margin: 0 0 12px; font-size: 17px; }
+  .prompt {
+    display: flex; gap: 12px; align-items: stretch;
+    background: var(--ink); color: var(--cream); border-radius: 14px; padding: 16px 16px 16px 20px;
+  }
+  .prompt code { flex: 1; font: 15px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-word; align-self: center; }
+  .prompt button {
+    flex: none; font: 600 15px Inter, ui-sans-serif, system-ui, sans-serif; cursor: pointer;
+    background: var(--orange); color: #fff; border: 0; border-radius: 10px; padding: 0 18px; min-height: 44px;
+  }
+  .prompt button:focus-visible, a:focus-visible { outline: 3px solid var(--orange); outline-offset: 3px; }
+  .setup .after { color: var(--muted); font-size: 15px; margin: 12px 0 0; }
+  .cta { text-align: center; margin: 40px 0 0; }
+  .btn {
+    display: inline-block; text-decoration: none; color: var(--ink); font-weight: 700; font-size: 17px;
+    background: #fff; border: 2px solid var(--ink); border-radius: 12px; padding: 12px 22px;
+    box-shadow: 4px 4px 0 var(--ink); transition: transform 0.1s, box-shadow 0.1s;
+  }
+  .btn:hover { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--orange); }
+  footer { border-top: 2px solid var(--rule); margin-top: 56px; padding-top: 20px; text-align: center; color: var(--muted); font-size: 15px; }
+  footer a { color: var(--orange); font-weight: 600; text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+  @media (max-width: 680px) {
+    h1 { font-size: 40px; }
+    .tag { font-size: 18px; }
+    .grid { grid-template-columns: 1fr; }
+    .prompt { flex-direction: column; }
+  }
+  @media (prefers-reduced-motion: reduce) { .btn { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <section class="hero">
+    <span class="badge" aria-hidden="true">🎙️</span>
+    <h1>Voice<span>Note</span></h1>
+    <p class="tag">Hold <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>R</kbd>, talk, let go. The text is on your clipboard.</p>
+  </section>
+
+  <figure class="demo">
+    <img src="demo.gif" width="800" height="520" alt="Holding Option Command R shows a recording pill at the top of the screen; releasing it switches the pill to Transcribing, and the text lands on the clipboard." />
+  </figure>
+
+  <h2>What it does</h2>
+  <div class="grid">
+    <div class="card">
+      <span class="icon" aria-hidden="true">⌨️</span>
+      <b>Hotkey, anywhere</b>
+      <p>Hold to record from any app, release to transcribe. A small pill under the notch shows what is happening.</p>
+    </div>
+    <div class="card">
+      <span class="icon" aria-hidden="true">📥</span>
+      <b>Voice inbox</b>
+      <p>Talk for as long as you want. Long notes split into chunks, with pause, resume and a mic check. Every transcript in one list.</p>
+    </div>
+    <div class="card">
+      <span class="icon" aria-hidden="true">📨</span>
+      <b>Outbox</b>
+      <p>Send every finished note to any HTTP API or a folder, ready for Obsidian. Keys stay in your Keychain.</p>
+    </div>
+  </div>
+  <p class="local">Runs on your Mac. Transcribed by Groq Whisper. Audio is deleted once its transcript is saved.</p>
+
+  <section class="setup">
+    <h2>Set it up</h2>
+    <p>Give this prompt to your AI agent:</p>
+    <div class="prompt">
+      <code id="prompt">Set up VoiceNote on my Mac by following https://github.com/blameharry/voicenote/blob/main/SETUP.md</code>
+      <button type="button" id="copy">Copy</button>
+    </div>
+    <p class="after">It checks what you need, asks for your Groq key, builds the app and launches it. Needs macOS 14+.</p>
+  </section>
+
+  <p class="cta"><a class="btn" href="https://github.com/blameharry/voicenote">View on GitHub →</a></p>
+
+  <footer>
+    Made for fun by <a href="https://blameharry.github.io/">blameharry</a>. If it breaks, blame harry. ·
+    <a href="https://x.com/allblameharry">𝕏 @allblameharry</a>
+  </footer>
+</main>
+<script>
+  const btn = document.getElementById('copy');
+  const text = document.getElementById('prompt');
+  btn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(text.textContent);
+      btn.textContent = 'Copied';
+    } catch {
+      // Clipboard API blocked: select the text so Cmd+C works.
+      getSelection().selectAllChildren(text);
+      btn.textContent = 'Press ⌘C';
+    }
+    setTimeout(() => (btn.textContent = 'Copy'), 2000);
+  });
+</script>
+</body>
+</html>

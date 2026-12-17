@@ -4,6 +4,8 @@ Talk for as long as you want and get the text back. A macOS menu bar app plus a 
 
 ![VoiceNote demo: hold ⌥⌘R to record, release to transcribe to your clipboard](docs/demo.gif)
 
+**[See it on the web](https://blameharry.github.io/voicenote/)** · **Setup:** give your AI agent this prompt: `Set up VoiceNote on my Mac by following https://github.com/blameharry/voicenote/blob/main/SETUP.md` (or follow [SETUP.md](SETUP.md) yourself).
+
 - **Hotkey:** hold ⌥⌘R anywhere, release, and the transcript lands on your clipboard.
 - **Voice inbox (web):** long recordings split into chunks with "Next chunk", pause and resume, and a mic level check. Every transcript, from the web or the hotkey, shows up in one list you can copy from.
 
